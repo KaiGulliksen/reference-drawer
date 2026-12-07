@@ -15,6 +15,10 @@ npm run tauri dev    # run the app with live reloading while you edit
 npm run tauri build  # make the optimised app + installer
 ```
 
+The first build downloads ONNX Runtime (the engine that runs the AI model behind *Find similar*),
+a prebuilt library from [pyke](https://ort.pyke.io) that the `ort` crate links into the app, so
+building needs an internet connection the first time.
+
 `tauri build` produces:
 - `src-tauri/target/release/reference-library.exe`, the app itself, which runs on its own
 - `src-tauri/target/release/bundle/nsis/…-setup.exe`, an installer that adds a Start-menu entry
@@ -38,7 +42,7 @@ src/                      the interface (Svelte)
   routes/+page.svelte     main window: switching workspaces, toolbar, empty states, menus
   lib/Sidebar.svelte      the workspace list and the tag list with search
   lib/TagEditor.svelte    adding/removing tags on the selected images
-  lib/SettingsDialog.svelte  settings (thumbnails, the tag shortcut, the backups folder) and the About page
+  lib/SettingsDialog.svelte  settings (thumbnails, the tag shortcut, the AI model, the backups folder) and the About page
   lib/Board.svelte        a mood board: the free canvas, notes and cropping
   lib/board.ts            board geometry: placing new images, Arrange, Fit
   lib/drop.ts             reading images and folders dragged onto the window from other apps
@@ -53,6 +57,7 @@ src/                      the interface (Svelte)
   lib/api.ts              calls into the Rust side, builds image URLs
   lib/workspaces.svelte.ts  the workspace list, kept in sync with the database
   lib/settings.svelte.ts  remembered preferences
+  lib/similar.svelte.ts   the AI model's download and preparing images for "Find similar"
 src-tauri/                the backend (Rust)
   src/lib.rs              app setup, commands, the thumb:// protocol
   src/backup.rs           safety copies of the library database (daily, and before upgrades)
@@ -66,6 +71,9 @@ src-tauri/                the backend (Rust)
   src/parallel.rs         spreads file work over several threads
   src/scan.rs             finds image files in a folder
   src/sizes.rs            remembers each image's pixel size (for masonry) in a cache
+  src/similar.rs          "Find similar", similar colours and duplicates: describes each image once
+                          (from its thumbnail) in a cache, and compares those descriptions
+  src/ai_model.rs         downloads, checks and runs the AI model (DINOv2-small, with ONNX Runtime)
   src/platform.rs         differences between Windows, macOS and Linux (e.g. where dropped folders are)
   src/thumbs.rs           makes thumbnails and viewer previews, keeps the on-disk cache
   src/pool.rs             background workers (newest request first)
@@ -99,4 +107,11 @@ src-tauri/                the backend (Rust)
 - **Image sizes are read from file headers once**, then cached (`sizes.db` in the cache folder),
   so the masonry layout costs almost nothing after the first scan of a folder.
 
-Deleting the thumbs folder or `sizes.db` is safe; they're recreated as needed.
+- **Similar images are compared from small descriptions made once.** Each image gets a 32-byte
+  "shape" hash, 64 colour amounts and (with the AI model) 384 numbers, made from its cached
+  thumbnail and kept in `similar.db` in the cache folder. A search then compares numbers, which
+  takes a fraction of a second. The model (about 50 MB in memory) is only loaded while images are
+  being prepared, uses at most 4 cores, and is dropped straight after. It is never downloaded
+  unless someone asks for *Find similar*.
+
+Deleting the thumbs folder, `sizes.db` or `similar.db` is safe; they're recreated as needed.

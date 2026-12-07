@@ -35,7 +35,7 @@ and the app says *Finder* where it says *Explorer* here.
   - scroll to zoom (towards the cursor) · drag to pan · double-click to toggle fit / actual size
   - ← / → (or A / D) previous / next · F or 0 fit · 1 actual size · + / − zoom
   - **Esc** or the **mouse back button** closes it (the back button also closes menus, the tag
-    editor and Settings, one at a time)
+    editor, Settings and search results, one at a time)
 - **Drag images in** from a web browser, another app or Explorer, and they're saved as new files
   in the open workspace's folder (at the top level, not in a subfolder).
   - Drop onto another workspace in the sidebar to save there instead, or onto a board (in the
@@ -56,6 +56,25 @@ and the app says *Finder* where it says *Explorer* here.
   Explorer, by a browser's downloads, …) show up within a second. *Refresh* (or **F5** / **Ctrl+R**)
   is still there for network drives, where the system may not report changes.
 - **Subfolders** includes images in folders inside the workspace's folder.
+- **Find similar images:** right-click an image → *Find similar* (or *Find similar* in the viewer)
+  shows the 100 images in the workspace that look most like it: the same kind of subject, style
+  or layout, most alike first. Select several images first to find images like all of them.
+  - It uses a small AI model (23 MB) that's downloaded once, the first time you ask; the app asks
+    before downloading. It runs on your computer: your images are never uploaded anywhere.
+  - Each image is looked at once and remembered, so later searches are instant. The first search
+    in a big workspace takes a little while (about 10 seconds per 1,000 images on a fast computer);
+    the status bar shows how far it has got.
+  - With the model downloaded, new images are prepared quietly in the background (the status bar
+    says so on the right). **Settings → Similar images** turns that off, or removes the model again.
+  - *Find similar colours* (same menu) needs no download: it finds images with the most similar
+    mix of colours.
+  - The image you searched for comes first, marked *Searched*. *Back to all images*, **Esc** or the
+    mouse back button returns to where you were.
+- **Find duplicates:** right-click a workspace → *Find duplicates* shows images that are the same
+  picture, even at another size or in another format (a 400 px copy of a 4000 px photo, a PNG of a
+  JPG). Each set of copies is marked *Set 1*, *Set 2*, … Nothing is deleted: decide yourself which
+  copies to remove, in Explorer. It looks at the images the workspace shows, so tick *Subfolders*
+  to include those.
 - **Mood boards** gather the references for one piece in a single place (in the sidebar, under the
   workspaces; each board belongs to its workspace).
   - Add images: right-click → *Add to board…*, drag selected tiles onto a board in the sidebar, or
@@ -104,5 +123,9 @@ How it works: each tagged image gets a "fingerprint" of its contents (its size p
 16 KB). When a tagged file disappears and an untagged file with the same fingerprint turns up,
 it's the same image under a new name. Only files of exactly the same size are ever compared, so this
 stays fast. A file that's both renamed *and* edited before the next scan can't be recognised.
+
+The AI model for *Find similar* is kept in a `models` folder in the same data folder, so it isn't
+downloaded again when caches are cleared. What the app has learned about each image for comparing
+(`similar.db`) is in the cache folder, next to the thumbnails; it's safe to delete.
 
 Supported formats: JPG, PNG, WebP, GIF, BMP, AVIF.

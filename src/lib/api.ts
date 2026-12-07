@@ -191,6 +191,64 @@ const FOLDER_CHANGED_EVENT = "folder-changed";
 export const onFolderChanged = (handler: (workspaceId: number) => void) =>
   listen<number>(FOLDER_CHANGED_EVENT, (event) => handler(event.payload));
 
+// ---- Similar images and duplicates (similar.rs, ai_model.rs) ----
+
+/** What to compare images by: "look" uses the AI model (subject, shape, composition). */
+export type SimilarBy = "look" | "colors";
+
+/** A search result: an image and how alike it is (1 = the same). */
+export interface SimilarMatch {
+  path: string;
+  score: number;
+}
+
+/** Only these fields are sent: the Rust side needs no more, and a big workspace means a long list. */
+const refs = (images: ImageEntry[]) => images.map(({ path, size, modified }) => ({ path, size, modified }));
+
+/**
+ * Makes what comparing these images needs (with `ai`, the AI model's descriptions too), skipping
+ * what's already made. Starting a new one stops the one before, which then resolves to false.
+ */
+export const prepareSimilar = (images: ImageEntry[], ai: boolean) =>
+  invoke<boolean>("prepare_similar", { images: refs(images), ai });
+
+/** The images most like the ones in `of` (several are averaged), best first. Prepare them first. */
+export const findSimilar = (images: ImageEntry[], of: string[], by: SimilarBy) =>
+  invoke<SimilarMatch[]>("find_similar", { images: refs(images), of, by });
+
+/** Groups of images that are copies of each other, biggest groups first. Prepare them first. */
+export const findDuplicates = (images: ImageEntry[]) => invoke<string[][]>("find_duplicates", { images: refs(images) });
+
+export interface ModelStatus {
+  installed: boolean;
+  downloading: boolean;
+  /** How big the download is, in bytes. */
+  downloadBytes: number;
+}
+
+export const aiModelStatus = () => invoke<ModelStatus>("ai_model_status");
+/** Downloads the AI model for "Find similar" (once, from Hugging Face). */
+export const downloadAiModel = () => invoke<void>("download_ai_model");
+/** Deletes the downloaded AI model (it can be downloaded again any time). */
+export const removeAiModel = () => invoke<void>("remove_ai_model");
+
+export interface Progress {
+  done: number;
+  total: number;
+}
+
+/** Must match the event names in lib.rs. */
+const SIMILAR_PROGRESS_EVENT = "similar-progress";
+const MODEL_PROGRESS_EVENT = "model-progress";
+
+/** Progress of preparing images to compare. Resolves to a function that stops listening. */
+export const onSimilarProgress = (handler: (progress: Progress) => void) =>
+  listen<Progress>(SIMILAR_PROGRESS_EVENT, (event) => handler(event.payload));
+
+/** Progress of downloading the AI model, in bytes. Resolves to a function that stops listening. */
+export const onModelProgress = (handler: (progress: Progress) => void) =>
+  listen<Progress>(MODEL_PROGRESS_EVENT, (event) => handler(event.payload));
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;

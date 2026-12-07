@@ -1,6 +1,6 @@
 [package]
 name = "reference-library"
-version = "0.14.0"
+version = "0.15.0"
 description = "A lightweight desktop app for collecting, tagging and arranging reference images"
 authors = ["Kai Gulliksen"]
 edition = "2024"
@@ -33,6 +33,12 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # Downloads images that are dragged in from a web page as just a link. Only plain HTTPS with
 # built-in certificates: no cookies, compression or other extras, to keep the app small.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Runs the AI model behind "Find similar" (see ai_model.rs). ONNX Runtime itself is built into
+# the app (its prebuilt library is downloaded once while building), so the app still ships as
+# one program. Pinned exactly: release candidates can change from one to the next.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
+# Checks that the downloaded AI model is exactly the expected file. Already used by Tauri.
+sha2 = "0.10"
 # Tells the app when files in the open workspace's folder change, using each system's own
 # change notifications (so watching costs nothing while nothing changes). See watch.rs.
 notify = "8"

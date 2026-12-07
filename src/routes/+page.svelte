@@ -14,6 +14,9 @@
   import {
     addBoardImages,
     boardsLeftByMove,
+    findDuplicates,
+    findSimilar,
+    formatBytes,
     getBoard,
     moveImages,
     onFolderChanged,
@@ -21,6 +24,7 @@
     type Board,
     type ImageEntry,
     type Imported,
+    type SimilarBy,
     type Workspace,
   } from "$lib/api";
   import { placeAt, placeNewImages } from "$lib/board";
@@ -42,6 +46,7 @@
     shortcutLabel,
   } from "$lib/platform";
   import { keyLabel, settings, type SortKey } from "$lib/settings.svelte";
+  import { similar } from "$lib/similar.svelte";
   import { tags, type TagItem } from "$lib/tags.svelte";
   import { workspaces } from "$lib/workspaces.svelte";
 
@@ -88,6 +93,14 @@
   let tagSearch = $state("");
 
   /**
+   * Search results shown in the grid instead of the workspace's images: the images most like one
+   * (or a few), or the workspace's duplicates. `paths` is in the order to show them in.
+   */
+  let results = $state.raw<{ title: string; paths: string[]; labels: Map<string, string> } | null>(null);
+  /** Counts searches, so each one starts with a fresh grid scrolled to the top. */
+  let resultsRun = $state(0);
+
+  /**
    * While something is dragged onto the window from outside the app: where it would go.
    * "main" is the open workspace (or the open board). `onlyFiles`: it could be a folder.
    */
@@ -123,8 +136,12 @@
 
   const filtering = $derived(filterUntagged || filterTags.size > 0);
 
-  /** What the grid shows: the sorted images, narrowed down by the tag filter. */
+  /** What the grid shows: search results, or the sorted images narrowed down by the tag filter. */
   const filtered = $derived.by(() => {
+    if (results) {
+      // In the results' own order. Images deleted since the search just drop out.
+      return results.paths.map((path) => imagesByPath.get(pathKey(path))).filter((i): i is ImageEntry => !!i);
+    }
     if (filterUntagged) return sorted.filter((i) => tags.idsOf(i.path).length === 0);
     if (filterTags.size === 0) return sorted;
     const wanted = [...filterTags];
@@ -153,7 +170,7 @@
 
   // A fresh grid (starting from the remembered position) for each workspace, sort order and filter.
   const gridKey = $derived(
-    `${activeId}|${settings.sortKey}|${settings.sortAscending}|${active?.recursive}|${filterUntagged}|${[...filterTags].sort()}`,
+    `${activeId}|${settings.sortKey}|${settings.sortAscending}|${active?.recursive}|${filterUntagged}|${[...filterTags].sort()}|${results ? resultsRun : ""}`,
   );
 
   const tagKey = $derived(keyLabel(settings.tagHotkey));
@@ -217,6 +234,7 @@
     editor = null;
     scanError = null;
     clearFilter();
+    results = null;
     tagSearch = "";
     images = scanCache.get(id) ?? [];
     const saved = viewState.get(id);
@@ -233,7 +251,7 @@
     if (activeId === null) return;
     viewState.set(activeId, {
       // A position inside a filtered view means nothing once the filter is gone.
-      topIndex: filtering ? 0 : (grid?.topIndex() ?? 0),
+      topIndex: filtering || results ? 0 : (grid?.topIndex() ?? 0),
       selected: [...selection],
       focusPath,
     });
@@ -540,6 +558,7 @@
 
   function onTagClick(id: number | "untagged", add: boolean) {
     forgetPosition();
+    results = null; // filtering by tag goes back to the workspace's images
     if (id === "untagged") {
       const on = !filterUntagged;
       filterTags.clear();
@@ -651,6 +670,125 @@
     const id = el ? Number(el.dataset.workspaceDrop) : null;
     return id === activeId ? null : id;
   }
+
+  // ---- Similar images and duplicates ----
+  // Images are compared by small descriptions made once from their thumbnails (similar.rs).
+  // "Find similar" also needs the AI model, downloaded only when someone first asks for it.
+
+  // With the model downloaded, the open workspace's new images are prepared in the background
+  // (only what isn't prepared yet), so "Find similar" is instant. Runs again after each rescan
+  // that changed something.
+  $effect(() => {
+    const list = images;
+    if (similar.installed !== true || !settings.similarInBackground || list.length === 0) return;
+    untrack(() => similar.prepare(list, true, true).catch(() => {})); // a search will say what's wrong
+  });
+
+  /** Asks to download the AI model if it isn't there yet. Resolves to true once it's there. */
+  async function ensureModel(): Promise<boolean> {
+    if (similar.installed === null) await similar.check().catch(() => {});
+    if (similar.installed) return true;
+    const confirmed = await ask(
+      `“Find similar” uses a small AI model that has to be downloaded once (${formatBytes(similar.downloadBytes)}, from Hugging Face).\n\nIt runs on this computer: your images are never uploaded anywhere.`,
+      { title: "Find similar", okLabel: "Download", cancelLabel: "Cancel" },
+    );
+    if (!confirmed) return false;
+    try {
+      await similar.downloadModel();
+      return true;
+    } catch (e) {
+      error = String(e);
+      return false;
+    }
+  }
+
+  /** Prepares the workspace's images for a search someone is waiting for. False if it didn't finish. */
+  async function prepareForSearch(ai: boolean): Promise<boolean> {
+    similar.waiting = true;
+    try {
+      return await similar.prepare(images, ai);
+    } catch (e) {
+      error = String(e);
+      return false;
+    } finally {
+      similar.waiting = false;
+    }
+  }
+
+  /** Shows the images most like `paths` (by the AI model's "look", or by colours), most alike first. */
+  async function findSimilarTo(paths: string[], by: SimilarBy) {
+    const workspace = active;
+    if (!workspace || paths.length === 0) return;
+    if (by === "look" && !(await ensureModel())) return;
+    if (!(await prepareForSearch(by === "look")) || workspace.id !== activeId) return;
+    try {
+      const matches = await findSimilar(images, paths, by);
+      const subject = paths.length === 1 ? `“${baseName(paths[0])}”` : `the ${paths.length} selected images`;
+      showResults(
+        by === "look" ? `Images most like ${subject}` : `Images with colours most like ${subject}`,
+        // The images searched for come first (and say so), so it's clear what the rest are like.
+        [...paths, ...matches.map((m) => m.path)],
+        new Map(paths.map((path) => [pathKey(path), "Searched"])),
+      );
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  /** Shows every set of copies in the open workspace, each set side by side. */
+  async function findDuplicatesHere() {
+    const workspace = active;
+    if (!workspace) return;
+    if (!(await prepareForSearch(false)) || workspace.id !== activeId) return;
+    try {
+      const groups = await findDuplicates(images);
+      if (groups.length === 0) {
+        showNotice(`No duplicates found in “${workspace.name}”.`, 5000);
+        return;
+      }
+      const count = groups.reduce((n, group) => n + group.length, 0);
+      // Each image says which set it's in: in the masonry layout a set isn't always on one row.
+      const labels = new Map(groups.flatMap((group, i) => group.map((path) => [pathKey(path), `Set ${i + 1}`] as const)));
+      showResults(`${plural(groups.length, "set")} of duplicates (${count} images)`, groups.flat(), labels);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  function showResults(title: string, paths: string[], labels: Map<string, string>) {
+    // Searching again from results keeps the place to go back to from before the first search.
+    if (!results) rememberSelection();
+    results = { title, paths, labels };
+    resultsRun++;
+    activeBoardId = null;
+    selection.clear();
+    focusPath = paths[0] ?? null;
+  }
+
+  /** Back from search results to all of the workspace's images, where you were before. */
+  function closeResults() {
+    results = null;
+    const saved = activeId !== null ? viewState.get(activeId) : undefined;
+    selection.clear();
+    for (const path of saved?.selected ?? []) selection.add(path);
+    focusPath = saved?.focusPath ?? focusPath;
+  }
+
+  /** What the status bar says about the AI model's download and preparing, if anything. */
+  const similarStatus = $derived.by(() => {
+    if (similar.download) {
+      const { done, total } = similar.download;
+      return { text: `Downloading the AI model… ${Math.floor((done / Math.max(total, 1)) * 100)}%`, busy: true };
+    }
+    if (similar.preparing) {
+      const { done, total } = similar.preparing;
+      const of = `${done.toLocaleString()} of ${total.toLocaleString()}`;
+      return similar.waiting
+        ? { text: `Getting images ready to compare… ${of}`, busy: true }
+        : { text: `Preparing images for “Find similar”: ${of}`, busy: false };
+    }
+    return null;
+  });
 
   // ---- Images and folders dropped onto the window from outside the app ----
   // Images are saved as new files in a workspace's folder: the open one, or the one in the
@@ -790,6 +928,14 @@
         { label: "Rename", action: () => (renamingId = workspace.id) },
         { label: "Change folder…", action: () => changeFolder(workspace) },
         { label: `Show folder in ${fileManagerName}`, action: () => revealItemInDir(workspace.path) },
+        {
+          label: "Find duplicates",
+          disabled: missing.has(workspace.id),
+          action: async () => {
+            if (workspace.id !== activeId) await openWorkspace(workspace.id);
+            await findDuplicatesHere();
+          },
+        },
         { current: workspace.color, pick: (color) => workspaces.setColor(workspace.id, color).catch((e) => (error = String(e))) },
         "separator",
         { label: "Remove workspace…", danger: true, action: () => removeWorkspace(workspace) },
@@ -818,6 +964,12 @@
           label: targets.length > 1 ? `Move ${targets.length} to workspace…` : "Move to workspace…",
           action: () => showWorkspacePicker(targets, x, y),
         },
+        "separator",
+        {
+          label: targets.length > 1 ? `Find images like these ${targets.length}` : "Find similar",
+          action: () => findSimilarTo(targets, "look"),
+        },
+        { label: "Find similar colours", action: () => findSimilarTo(targets, "colors") },
         "separator",
         { label: `Show in ${fileManagerName}`, action: () => revealItemInDir(image.path) },
       ],
@@ -868,13 +1020,14 @@
     viewerList = null;
   }
 
-  /** Closes whatever is on top: a menu, the tag editor, Settings, the viewer, then a board. */
+  /** Closes whatever is on top: a menu, the tag editor, Settings, the viewer, a board, then search results. */
   function goBack() {
     if (menu) menu = null;
     else if (editor) editor = null;
     else if (settingsOpen) settingsOpen = false;
     else if (viewing !== null) closeViewer();
     else if (activeBoardId !== null) closeBoard();
+    else if (results) closeResults();
   }
 
   // The mouse's back button (button 3) goes back; the forward button (4) does nothing. Both are
@@ -941,6 +1094,7 @@
   // ---- Start-up ----
 
   async function init() {
+    similar.check().catch(() => {}); // whether the AI model is downloaded (starts background preparing)
     try {
       await workspaces.load();
       // Before workspaces existed, the app opened a single folder. That becomes the first workspace.
@@ -1215,7 +1369,12 @@
         </div>
       {/if}
 
-      {#if active && filtering && !activeBoard}
+      {#if active && results && !activeBoard}
+        <div class="filter-bar">
+          <span>{results.title}</span>
+          <button class="link" onclick={closeResults} title="Back to all images (Esc or the mouse back button)">Back to all images</button>
+        </div>
+      {:else if active && filtering && !activeBoard}
         <div class="filter-bar">
           <span>
             Showing {filtered.length.toLocaleString()} of {images.length.toLocaleString()} images
@@ -1269,10 +1428,12 @@
             {selection}
             bind:focus={() => focus, (i) => (focusPath = filtered[i]?.path ?? null)}
             active={viewing === null && menu === null && editor === null && !settingsOpen}
-            initialTopIndex={viewState.get(active.id)?.topIndex ?? 0}
+            initialTopIndex={results ? 0 : (viewState.get(active.id)?.topIndex ?? 0)}
             tagsOf={(path) => tags.of(path)}
             onopen={(i) => (viewing = i)}
             onitemmenu={showImageMenu}
+            onescape={results ? closeResults : undefined}
+            labelOf={results ? (path) => results?.labels.get(pathKey(path)) : undefined}
             ondragmove={(x, y) => {
               dropBoardId = boardUnder(x, y);
               moveTargetId = otherWorkspaceUnder(x, y);
@@ -1333,6 +1494,8 @@
           <span>{filtered.length.toLocaleString()} images{loading ? " · scanning…" : ""}</span>
           {#if notice}
             <span class="notice-text">{notice}</span>
+          {:else if similarStatus?.busy}
+            <span class="notice-text">{similarStatus.text}</span>
           {:else if selection.size > 1}
             <span>{selection.size.toLocaleString()} selected</span>
           {:else if focus >= 0}
@@ -1341,7 +1504,11 @@
               <span class="status-tags">{tags.namesOf(filtered[focus].path).join(" · ")}</span>
             {/if}
           {/if}
-          <span class="dim right">{tagKey} to tag · {primaryKeyLabel}/Shift+click to select several · double-click to view</span>
+          {#if similarStatus && !similarStatus.busy}
+            <span class="dim right">{similarStatus.text}</span>
+          {:else}
+            <span class="dim right">{tagKey} to tag · {primaryKeyLabel}/Shift+click to select several · double-click to view</span>
+          {/if}
         {/if}
       </footer>
 
@@ -1361,6 +1528,12 @@
     active={editor === null && !settingsOpen && menu === null}
     tagsOf={(path) => tags.of(path)}
     onaddtoboard={(path, x, y) => showBoardPicker([path], x, y)}
+    onfindsimilar={viewerList === null
+      ? (path) => {
+          closeViewer();
+          findSimilarTo([path], "look");
+        }
+      : undefined}
     onclose={closeViewer}
   />
 {/if}

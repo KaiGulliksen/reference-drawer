@@ -18,10 +18,12 @@
     tagsOf?: (path: string) => readonly Tag[];
     /** "Add to board" was clicked; `x`, `y` is where to show the list of boards. */
     onaddtoboard?: (path: string, x: number, y: number) => void;
+    /** "Find similar" was clicked (only offered when there's somewhere to show the results). */
+    onfindsimilar?: (path: string) => void;
     onclose: () => void;
   }
 
-  let { images, index = $bindable(), active = true, tagsOf, onaddtoboard, onclose }: Props = $props();
+  let { images, index = $bindable(), active = true, tagsOf, onaddtoboard, onfindsimilar, onclose }: Props = $props();
 
   const MARGIN = 24;
   /** Height of the info bar at the bottom, kept clear when fitting the image. */
@@ -307,6 +309,9 @@
           }}
           title="Put this image on a mood board">Add to board</button
         >
+      {/if}
+      {#if onfindsimilar}
+        <button onclick={() => onfindsimilar(image.path)} title="Show the images that look most like this one">Find similar</button>
       {/if}
       <button onclick={() => revealItemInDir(image.path)} title="Show the file in {fileManagerName}">Show in folder</button>
       <button onclick={onclose} title="Close (Esc)" aria-label="Close">✕</button>

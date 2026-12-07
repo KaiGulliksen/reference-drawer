@@ -26,6 +26,8 @@ interface Settings {
   showTileNames: boolean;
   /** The key that opens the tag editor (a `KeyboardEvent.key` value, lower-cased). */
   tagHotkey: string;
+  /** Once the AI model is downloaded: prepare the open workspace's new images for "Find similar" in the background. */
+  similarInBackground: boolean;
 }
 
 const STORAGE_KEY = "reference-library.settings";
@@ -43,6 +45,7 @@ const defaults: Settings = {
   showTileTags: true,
   showTileNames: false,
   tagHotkey: "t",
+  similarInBackground: true,
 };
 
 /** Keys the app already uses for something else, so they can't be the tag shortcut. */

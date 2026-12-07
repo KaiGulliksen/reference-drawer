@@ -1,3 +1,4 @@
+mod ai_model;
 mod backup;
 mod boards;
 mod identity;
@@ -8,6 +9,7 @@ mod parallel;
 mod platform;
 mod pool;
 mod scan;
+mod similar;
 mod sizes;
 mod thumbs;
 mod watch;
@@ -17,12 +19,14 @@ use library::{Library, Tag, TagData, Workspace, relative_path};
 use pool::WorkerPool;
 use scan::ImageEntry;
 use serde::Serialize;
+use similar::{By, ImageRef, Match, SimilarCache};
 use sizes::SizeCache;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::http::{Request, Response, StatusCode, header};
-use tauri::{AppHandle, Manager, State, UriSchemeContext, UriSchemeResponder, Wry};
+use tauri::{AppHandle, Emitter, Manager, State, UriSchemeContext, UriSchemeResponder, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use watch::FolderWatch;
 
@@ -34,6 +38,24 @@ struct ThumbCacheDir(PathBuf);
 
 /// Where the library's safety copies are kept (see backup.rs).
 struct BackupFolder(PathBuf);
+
+/// Where the AI model for "Find similar" is kept once downloaded (see ai_model.rs), and whether
+/// it's being downloaded right now.
+struct ModelFile {
+    path: PathBuf,
+    downloading: AtomicBool,
+}
+
+/// Progress of preparing images to compare, and of downloading the AI model. The event names
+/// must match the ones in api.ts.
+const SIMILAR_PROGRESS_EVENT: &str = "similar-progress";
+const MODEL_PROGRESS_EVENT: &str = "model-progress";
+
+#[derive(Serialize, Clone)]
+struct Progress {
+    done: u64,
+    total: u64,
+}
 
 /// When a grid thumbnail can't be generated, the original file is shown instead,
 /// but only if it is small enough not to slow the grid down.
@@ -431,6 +453,132 @@ fn file_name_of(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
+// ---- Similar images and duplicates (see similar.rs) ----
+
+/// Only images the web view may already show (those in workspace folders) are ever looked at.
+fn allowed_images(app: &AppHandle, images: Vec<ImageRef>) -> Vec<ImageRef> {
+    images
+        .into_iter()
+        .filter(|image| {
+            let path = Path::new(&image.path);
+            scan::is_image(path) && app.asset_protocol_scope().is_allowed(path)
+        })
+        .collect()
+}
+
+/// Makes the descriptions that comparing these images needs (with `ai`, the AI model's too).
+/// Only one run happens at a time: starting one stops the one before, which then resolves to
+/// false. Progress is sent as `SIMILAR_PROGRESS_EVENT`.
+#[tauri::command]
+async fn prepare_similar(app: AppHandle, images: Vec<ImageRef>, ai: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let images = allowed_images(&app, images);
+        let model = app.state::<ModelFile>();
+        if ai && !model.path.is_file() {
+            return Err("The AI model for finding similar images isn't downloaded.".into());
+        }
+        let cache = app.state::<SimilarCache>();
+        let (run, _turn) = cache.start_preparing();
+        cache.prepare(
+            &app.state::<ThumbCacheDir>().0,
+            &images,
+            ai.then_some(model.path.as_path()),
+            |done, total| {
+                let _ = app.emit(SIMILAR_PROGRESS_EVENT, Progress { done: done as u64, total: total as u64 });
+            },
+            || cache.is_current(run),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The images most like the ones in `of`, best first (see `SimilarCache::similar`).
+/// `prepare_similar` must have run for these images first.
+#[tauri::command]
+async fn find_similar(app: AppHandle, images: Vec<ImageRef>, of: Vec<String>, by: By) -> Result<Vec<Match>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let images = allowed_images(&app, images);
+        app.state::<SimilarCache>().similar(&images, &of, by)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Groups of images that are copies of each other. `prepare_similar` must have run first.
+#[tauri::command]
+async fn find_duplicates(app: AppHandle, images: Vec<ImageRef>) -> Result<Vec<Vec<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let images = allowed_images(&app, images);
+        app.state::<SimilarCache>().duplicates(&images)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelStatus {
+    installed: bool,
+    downloading: bool,
+    /// How big the download is, in bytes.
+    download_bytes: u64,
+}
+
+#[tauri::command]
+async fn ai_model_status(model: State<'_, ModelFile>) -> Result<ModelStatus, String> {
+    Ok(ModelStatus {
+        installed: model.path.is_file(),
+        downloading: model.downloading.load(Ordering::SeqCst),
+        download_bytes: ai_model::MODEL_BYTES,
+    })
+}
+
+/// Downloads the AI model (only ever when the user asks). Progress is sent as `MODEL_PROGRESS_EVENT`.
+#[tauri::command]
+async fn download_ai_model(app: AppHandle) -> Result<(), String> {
+    let model = app.state::<ModelFile>();
+    if model.path.is_file() {
+        return Ok(());
+    }
+    if model.downloading.swap(true, Ordering::SeqCst) {
+        return Err("The AI model is already being downloaded.".into());
+    }
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let model = handle.state::<ModelFile>();
+        ai_model::download(
+            &model.path,
+            |done| {
+                let _ = handle.emit(MODEL_PROGRESS_EVENT, Progress { done, total: ai_model::MODEL_BYTES });
+            },
+            || true,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string());
+    app.state::<ModelFile>().downloading.store(false, Ordering::SeqCst);
+    result?
+}
+
+/// Deletes the downloaded AI model (the app's own file, nothing of the user's) and forgets what
+/// it made, freeing the space. It can be downloaded again any time.
+#[tauri::command]
+async fn remove_ai_model(model: State<'_, ModelFile>, cache: State<'_, SimilarCache>) -> Result<(), String> {
+    if model.downloading.load(Ordering::SeqCst) {
+        return Err("Wait for the download to finish first.".into());
+    }
+    // Stop any preparing that's using the model, and wait until it has.
+    drop(cache.start_preparing());
+    match fs::remove_file(&model.path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Couldn't remove the AI model: {e}")),
+    }
+    cache.forget_looks();
+    Ok(())
+}
+
 /// The real width and height of an image (after EXIF rotation), without decoding it.
 #[tauri::command]
 async fn image_size(app: AppHandle, path: String) -> Result<ImageSize, String> {
@@ -519,6 +667,8 @@ fn start_up(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let database = data_dir.join("library.db");
     app.manage(ThumbCacheDir(cache_dir.join("thumbs")));
     app.manage(SizeCache::open(&cache_dir.join("sizes.db"))?);
+    app.manage(SimilarCache::open(&cache_dir.join("similar.db"))?);
+    app.manage(ModelFile { path: ai_model::file_in(&data_dir), downloading: AtomicBool::new(false) });
     app.manage(BackupFolder(backup::folder(&database)));
     app.manage(Library::open(&database)?);
     // Today's safety copy, in the background so it never holds up opening the window. If it
@@ -607,6 +757,12 @@ pub fn run() {
             import_image_url,
             boards_left_by_move,
             move_images,
+            prepare_similar,
+            find_similar,
+            find_duplicates,
+            ai_model_status,
+            download_ai_model,
+            remove_ai_model,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

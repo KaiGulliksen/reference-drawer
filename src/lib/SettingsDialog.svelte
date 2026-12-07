@@ -4,10 +4,12 @@
   close both the same way.
 -->
 <script lang="ts">
+  import { ask } from "@tauri-apps/plugin-dialog";
   import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { backupsFolder } from "./api";
+  import { backupsFolder, formatBytes } from "./api";
   import { fileManagerName } from "./platform";
   import { RESERVED_KEYS, keyLabel, settings } from "./settings.svelte";
+  import { similar } from "./similar.svelte";
 
   interface Props {
     onclose: () => void;
@@ -41,6 +43,35 @@
       await revealItemInDir(await backupsFolder());
     } catch (e) {
       message = String(e);
+    }
+  }
+
+  // Whether the AI model is downloaded may have changed since the page asked.
+  similar.check().catch((e) => (modelMessage = String(e)));
+
+  /** A problem with downloading or removing the AI model. */
+  let modelMessage = $state<string | null>(null);
+
+  async function downloadModel() {
+    modelMessage = null;
+    try {
+      await similar.downloadModel();
+    } catch (e) {
+      modelMessage = String(e);
+    }
+  }
+
+  async function removeModel() {
+    const confirmed = await ask(
+      "Remove the AI model?\n\n“Find similar” won't work until it's downloaded again. Your images are not touched.",
+      { title: "Remove AI model", kind: "warning", okLabel: "Remove", cancelLabel: "Cancel" },
+    );
+    if (!confirmed) return;
+    modelMessage = null;
+    try {
+      await similar.removeModel();
+    } catch (e) {
+      modelMessage = String(e);
     }
   }
 
@@ -137,6 +168,40 @@
         </div>
         {#if message}
           <p class="message">{message}</p>
+        {/if}
+      </section>
+
+      <section>
+        <h3>Similar images</h3>
+        <div class="row">
+          <div>
+            <div>AI model for “Find similar”</div>
+            <div class="hint">
+              {#if similar.installed}
+                Downloaded. It compares what's in images and how they're laid out, on this computer only.
+              {:else}
+                A {formatBytes(similar.downloadBytes)} download from Hugging Face, made once. It runs on this
+                computer: your images are never uploaded.
+              {/if}
+            </div>
+          </div>
+          {#if similar.download}
+            <span class="no-wrap progress">{Math.floor((similar.download.done / Math.max(similar.download.total, 1)) * 100)}%</span>
+          {:else if similar.installed}
+            <button class="no-wrap" onclick={removeModel}>Remove</button>
+          {:else if similar.installed === false}
+            <button class="no-wrap" onclick={downloadModel}>Download</button>
+          {/if}
+        </div>
+        <label class="row toggle" class:off={!similar.installed}>
+          <div>
+            <div>Prepare new images in the background</div>
+            <div class="hint">So “Find similar” is instant. New images take a moment of work each, once.</div>
+          </div>
+          <input type="checkbox" bind:checked={settings.similarInBackground} disabled={!similar.installed} />
+        </label>
+        {#if modelMessage}
+          <p class="message">{modelMessage}</p>
         {/if}
       </section>
 
@@ -273,6 +338,17 @@
   .no-wrap {
     flex-shrink: 0;
     white-space: nowrap;
+  }
+  .progress {
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .row + .toggle {
+    margin-top: 8px;
+  }
+  .toggle.off {
+    color: var(--text-dim);
+    cursor: default;
   }
   .hint {
     margin-top: 2px;

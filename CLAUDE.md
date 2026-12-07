@@ -48,6 +48,16 @@ explain *why*, in plain English, at the level of the surrounding code).
   and drops the old records, which takes the images off the old workspace's boards; boards only
   hold images from their own workspace. `boards_left_by_move` lets the page ask first. If the
   target folder is inside the source folder, the image stays in the source workspace too.
+- **Similar images and duplicates** (`similar.rs`, `ai_model.rs`, `similar.svelte.ts`): each
+  image is described once from its 400 px thumbnail (a difference hash, colour amounts, and with
+  the AI model 384 numbers) and kept in `similar.db`; searches only compare those. The AI model
+  (DINOv2-small, run with ONNX Runtime via the `ort` crate, linked in at build time) is downloaded
+  only when the user asks, from a pinned Hugging Face address, checked against its SHA-256, into
+  `<app data>/models`. It's loaded only while preparing and dropped after; ONNX Runtime's
+  environment can only be made once per process, so it's kept in a static (`ENVIRONMENT`).
+  Results replace the grid's list (`results` in `+page.svelte`) until *Back to all images*.
+  A newer preparing run stops an older one (generation counter), and a background run never
+  takes over from a search someone is waiting for.
 - **Getting images on screen**, from cheapest to most expensive:
   - grid thumbnails: `thumb://…?s=400` (`thumbs.rs`), made once and cached on disk, generated on a
     newest-first worker pool (`pool.rs`) so on-screen tiles go first;
@@ -60,7 +70,7 @@ explain *why*, in plain English, at the level of the surrounding code).
   - the library database (`library.db`, app data folder): workspaces, tags, boards; real data, with
     migrations and tests. `backup.rs` keeps copies in `backups/` next to it (`VACUUM INTO`): one a
     day for 7 days, and one before each upgrade, kept for good;
-  - caches (app cache folder): thumbnails and `sizes.db`; safe to delete, rebuilt on demand;
+  - caches (app cache folder): thumbnails, `sizes.db` and `similar.db`; safe to delete, rebuilt on demand;
   - `localStorage` (`settings.svelte.ts`): per-device UI preferences only (layout, tile size, tag
     shortcut, last workspace). Never put library data there.
 - **Drops from other apps** (browser images, files, folders) are handled by the web view itself:
@@ -90,6 +100,8 @@ explain *why*, in plain English, at the level of the surrounding code).
 - While the window is minimised the web view is told to give memory back
   (`save_memory_while_minimized` in `platform.rs`, Windows only: about 190 MB → 40 MB). Only when
   minimised, never when it merely loses focus: the app is looked at while working in other apps.
+- The AI model is never downloaded or loaded unless the user asks for *Find similar* (or has it
+  downloaded and "Prepare new images in the background" on). Keep it that way.
 - Decodes needing more than `BIG_DECODE_BYTES` (thumbs.rs) run one at a time, so several huge
   images can't add up to gigabytes for a moment.
 - Reading many files (headers, fingerprints) goes through `parallel::map`; don't hold the database

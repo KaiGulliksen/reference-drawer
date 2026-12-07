@@ -26,6 +26,8 @@ in the folders you already have. There's no account and no cloud, and big folder
 - **Drag images in** from a web browser or another app, and they're saved into the workspace.
 - **A full-size viewer** with zoom and pan, and arrow keys to step through a folder.
 - **The open folder updates by itself** when images are added, removed or renamed.
+- **Find similar images** in your own collection, with a small AI model that runs on your
+  computer, or by colour. **Find duplicates**, even when a copy is smaller or another format.
 - **Tags follow your files**, even when you rename or move them in Explorer or Finder.
 - **Keyboard shortcuts** for nearly everything, and the mouse back button closes whatever is on top.
 
@@ -42,7 +44,7 @@ Reads JPG, PNG, WebP, GIF, BMP and AVIF. The [user guide](docs/USER_GUIDE.md) ex
 ## Download
 
 Get the installer from the [latest release](https://github.com/KaiGulliksen/reference-drawer/releases/latest)
-(about 4 MB) and run it.
+(about 9 MB) and run it.
 
 The installer isn't code-signed, so Windows may show a "Windows protected your PC" warning the first
 time. Choose **More info**, then **Run anyway**.
@@ -66,8 +68,8 @@ ways, both when you ask it to:
 
 Your workspaces, tags and boards are stored on your computer and
 [backed up automatically](docs/USER_GUIDE.md#where-your-library-is-kept). The app doesn't send your
-images anywhere. The only thing it fetches from the internet is an image you dragged in from a
-website.
+images anywhere. The only things it fetches from the internet are an image you dragged in from a
+website, and the AI model for *Find similar*, once, when you first ask for it.
 
 ## Support
 

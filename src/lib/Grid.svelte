@@ -40,6 +40,10 @@
     ondragmove?: (x: number, y: number) => void;
     /** Images were dropped at this point (or the drag was cancelled: `paths` is null). */
     ondragend?: (x: number, y: number, paths: string[] | null) => void;
+    /** Esc with nothing selected (e.g. to leave search results). */
+    onescape?: () => void;
+    /** A short label to show on an image's tile, e.g. which set of duplicates it's in. */
+    labelOf?: (path: string) => string | undefined;
   }
 
   let {
@@ -58,6 +62,8 @@
     onitemmenu,
     ondragmove,
     ondragend,
+    onescape,
+    labelOf,
   }: Props = $props();
 
   /** Where a Shift-click or Shift+arrow range starts from. */
@@ -256,6 +262,11 @@
       e.preventDefault();
       return;
     }
+    if (e.key === "Escape" && onescape) {
+      onescape();
+      e.preventDefault();
+      return;
+    }
 
     const current = focus < 0 || focus >= images.length ? -1 : focus;
     if (e.key === "Enter") {
@@ -291,6 +302,7 @@
     {#each visible as i (images[i].path)}
       {@const image = images[i]}
       {@const tileTags = tagsOf?.(image.path) ?? []}
+      {@const label = labelOf?.(image.path)}
       {@const r = layout.rects.subarray(i * 4, i * 4 + 4)}
       <button
         class="tile"
@@ -321,6 +333,9 @@
           <span class="check" aria-hidden="true">
             <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </span>
+        {/if}
+        {#if label}
+          <span class="label" class:after-check={selection.has(image.path)}>{label}</span>
         {/if}
         {#if tileTags.length && !showTags}
           <!-- With tags hidden, a small dot still shows that the image has some (in the colour of
@@ -400,6 +415,23 @@
     background: var(--accent);
     box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
     pointer-events: none;
+  }
+  .label {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.7);
+    border-radius: 999px;
+    pointer-events: none;
+  }
+  /* Next to the selection tick instead of under it. */
+  .label.after-check {
+    left: 32px;
   }
   .tag-dot {
     position: absolute;
